@@ -335,52 +335,61 @@ function accolades(d, car) {
 }
 
 const AFF_MIN = 5, AFF_K = 8;
-function tagAffinity(d) {
-  const per = new Map();
+let affFrom = "", affTo = "";
+// a partial date like "2024" covers the whole year at either end
+const inRange = (day, from, to) =>
+  (!from || day.slice(0, from.length) >= from) && (!to || day.slice(0, to.length) <= to);
+function tagAffinity(d, from, to) {
+  const per = new Map(), seats = [0, 1, 2, 3].map(() => ({ n: 0, sum: 0, pts: 0 }));
   let n0 = 0, s0 = 0;
   for (const e of (C[d.i] || [])) {
-    const rm = T[e[0]].rounds;
+    const t = T[e[0]];
+    if (!inRange(t.d || "", from, to)) continue;
     for (const r of e[3]) {
-      const meta = rm[r[0]];
+      const meta = t.rounds[r[0]];
       if (!meta || meta[1] !== "P" || r[1] < 0 || r[1] > 3 || r[4] == null) continue;
       const resid = r[1] - r[4];
+      const add = a => { a.n++; a.sum += resid; a.pts += r[1]; };
       n0++;
       s0 += resid;
       const tags = new Set();
-      for (const mo of (meta[5] || [])) for (const t of (mo.tg || [])) tags.add(t);
-      for (const t of tags) {
-        const a = per.get(t) || { n: 0, sum: 0, pts: 0 };
-        a.n++;
-        a.sum += resid;
-        a.pts += r[1];
-        per.set(t, a);
+      for (const mo of (meta[5] || [])) for (const tg of (mo.tg || [])) tags.add(tg);
+      for (const tg of tags) {
+        if (!per.has(tg)) per.set(tg, { n: 0, sum: 0, pts: 0 });
+        add(per.get(tg));
       }
+      if (r[2] >= 0 && r[2] < 4) add(seats[r[2]]);
     }
   }
   if (!n0) return null;
   const mean = s0 / n0;
-  return { rows: [...per].filter(([, a]) => a.n >= AFF_MIN)
-    .map(([t, a]) => ({ t, n: a.n, avg: a.pts / a.n, dev: a.sum / a.n - mean,
-                        ds: (a.sum - a.n * mean) / (a.n + AFF_K) }))
-    .sort((x, y) => y.ds - x.ds) };
+  const row = (t, a) => ({ t, n: a.n, avg: a.n ? a.pts / a.n : null, dev: a.n ? a.sum / a.n - mean : null,
+                           ds: (a.sum - a.n * mean) / (a.n + AFF_K) });
+  return { tags: [...per].filter(([, a]) => a.n >= AFF_MIN).map(([t, a]) => row(t, a)).sort((x, y) => y.ds - x.ds),
+           seats: seats.map((a, k) => row(k, a)) };
 }
-function tagCard(d) {
-  const a = tagAffinity(d);
-  if (!a || !a.rows.length) return "";
-
+function affTables(d) {
+  const a = tagAffinity(d, affFrom, affTo);
+  if (!a) return '<p class="mut">No rounds in this period</p>';
   const diff = v => `<span style="color:${v >= 0 ? "#1a7f37" : "#b3261e"}">${
     (v >= 0 ? "+" : "") + v.toFixed(2)}</span>`;
-  return `<div class="card"><h3>Motion types</h3>
-    <div class="scrollx"><table class="d" style="width:auto"><thead><tr>
-      <th></th>${a.rows.map(r => `<th class="n">${esc(cap(D.tags[r.t] || ""))}</th>`).join("")}
-    </tr></thead><tbody>
+  const table = (heads, rows) => `<div class="scrollx"><table class="d" style="width:auto;margin-bottom:8px">
+    <thead><tr><th></th>${heads.map(h => `<th class="n">${esc(h)}</th>`).join("")}</tr></thead><tbody>
       <tr><td class="mut" style="white-space:nowrap">vs expected</td>${
-        a.rows.map(r => `<td class="n">${diff(r.dev)}</td>`).join("")}</tr>
+        rows.map(r => `<td class="n">${r.n >= AFF_MIN ? diff(r.dev) : "—"}</td>`).join("")}</tr>
       <tr><td class="mut" style="white-space:nowrap">Pts / round</td>${
-        a.rows.map(r => `<td class="n">${r.avg.toFixed(2)}</td>`).join("")}</tr>
+        rows.map(r => `<td class="n">${r.n ? r.avg.toFixed(2) : "—"}</td>`).join("")}</tr>
       <tr><td class="mut" style="white-space:nowrap">Rounds</td>${
-        a.rows.map(r => `<td class="n mut">${r.n}</td>`).join("")}</tr>
-    </tbody></table></div></div>`;
+        rows.map(r => `<td class="n mut">${r.n}</td>`).join("")}</tr>
+    </tbody></table></div>`;
+  return (a.tags.length ? table(a.tags.map(r => cap(D.tags[r.t] || "")), a.tags) : "") + table(SEATS, a.seats);
+}
+function tagCard(d) {
+  if (!tagAffinity(d, "", "")) return "";
+  return `<div class="card"><h3>Motion affinity</h3>
+    <div class="affw">From <input type="text" id="afrom" size="10" placeholder="YYYY-MM-DD" value="${esc(affFrom)}">
+      to <input type="text" id="ato" size="10" placeholder="YYYY-MM-DD" value="${esc(affTo)}"></div>
+    <div id="affbody">${affTables(d)}</div></div>`;
 }
 function renderPlayer(m, i) {
   const d = derived[i], car = C[i] || [], r = ratingOf(d);
@@ -431,6 +440,11 @@ function renderPlayer(m, i) {
     ${tagCard(d)}
     ${judgeOf.has(i) ? judgingCareer(judgeOf.get(i)) : ""}
   </div>`;
+  if ($("afrom")) {
+    const upd = () => { affFrom = $("afrom").value.trim(); affTo = $("ato").value.trim(); $("affbody").innerHTML = affTables(d); };
+    $("afrom").oninput = upd;
+    $("ato").oninput = upd;
+  }
   legacyNotice(d);
 }
 function roundsHtml(e, t) {
