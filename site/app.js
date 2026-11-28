@@ -48,8 +48,8 @@ const INST_BS_DEFAULT = 1600;
 let instQ = "", instMinBS = INST_BS_DEFAULT, instSort = { k: "wins", dir: -1 };
 const INST_MINT_DEFAULT = 3;
 let instMinT = INST_MINT_DEFAULT, instFrom = "";
-let balMinRooms = 0, balMinBS = null, balTags = null,
-    balSort = { k: "bal", dir: -1 }, balMoQ = "", balTourQ = "";
+let balMinRooms = 0, balMinBS = null, balTags = null, balVerdict = "",
+    balSort = { k: "bal", dir: 1 }, balMoQ = "", balTourQ = "";
 let instCache = { key: undefined, rows: null };
 
 async function boot() {
@@ -792,45 +792,109 @@ function renderJudge(m, j) {
   </div>`;
 }
 
-const balStd = a => {
-  const m = (a[0] + a[1] + a[2] + a[3]) / 4;
-  return -Math.sqrt(a.reduce((s, v) => s + (v - m) ** 2, 0) / 4);
-};
+const BIAS_SCALE = 400;  // payload.py stores side offsets in model units × 400
+const SEATS = ["OG", "OO", "CG", "CO"];
+const W_OPP = [-0.5, 0.5, -0.5, 0.5], W_OPEN = [0.5, 0.5, -0.5, -0.5];
+const Z90 = 1.645, LEAN_GAP = 0.3, STRONG_GAP = 0.6, TESTED_HALF = 0.287;
+const VERDICTS = ["Too few rooms", "Balanced", "Possible lean", "Lean", "Strong lean"];
 
+const npdf = x => Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI);
+// Abramowitz-Stegun 7.1.26 (error < 1.5e-7); JS has no erf
+function ncdf(x) {
+  const t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2);
+  const e = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))))
+    * Math.exp(-x * x / 2) / 2;
+  return x >= 0 ? 1 - e : e;
+}
+const dot = (w, v) => w.reduce((s, x, k) => s + x * v[k], 0);
 const centre = a => { const m = (a[0] + a[1] + a[2] + a[3]) / 4; return a.map(v => v - m); };
-const benches = ([og, oo, cg, co]) =>
-  ({ gov: (og + cg) / 2, opp: (oo + co) / 2, opening: (og + oo) / 2, closing: (cg + co) / 2 });
+
+// Points (0-3) each seat expects against equal teams. A team's performance has sd sqrt(2)
+// (two speakers, beta 1), so a pairwise gap has sd 2. Ranges use the delta method with
+// independent seat errors of variance sig2 (display units).
+function seatStats(sides, sig2) {
+  const b = sides.map(v => v / BIAS_SCALE), sg = Math.sqrt(sig2) / BIAS_SCALE;
+  const ep = b.map((x, k) => b.reduce((s, y, j) => j === k ? s : s + ncdf((x - y) / 2), 0));
+  const g = b.map(x => b.map(y => npdf((x - y) / 2) / 2));
+  const J = b.map((_, k) => b.map((_, i) =>
+    i === k ? g[k].reduce((s, v, j) => j === k ? s : s + v, 0) : -g[k][i]));
+  const sdOf = w => sg * Math.hypot(...b.map((_, i) => w.reduce((s, wk, k) => s + wk * J[k][i], 0)));
+  const sd = b.map((_, k) => sdOf(b.map((_, i) => +(i === k))));
+  const best = ep.indexOf(Math.max(...ep)), worst = ep.indexOf(Math.min(...ep));
+  // thresholds compare the gap as displayed, so a "0.30" never falls short of 0.3
+  const gap = Math.round((ep[best] - ep[worst]) * 100) / 100;
+  const clear = ep.some((e, k) => Math.abs(e - 1.5) > Z90 * sd[k]);
+  const vd = clear ? (gap >= STRONG_GAP ? 4 : 3) : gap >= LEAN_GAP ? 2
+    : Z90 * Math.max(...sd) <= TESTED_HALF ? 1 : 0;
+  // RMS distance from fair with uncertainty counted in, so a thin motion can't look balanced by shrinkage alone
+  const bal = Math.sqrt(ep.reduce((s, e, k) => s + (e - 1.5) ** 2 + sd[k] ** 2, 0) / 4);
+  return { b, sg, ep, sd, best, worst, gap, vd, bal, opp: dot(W_OPP, ep), open: dot(W_OPEN, ep),
+           sdOpp: sdOf(W_OPP), sdOpen: sdOf(W_OPEN) };
+}
+
+// P[k][r]: chance seat k finishes r-th (0 = first) when performances are N(b_k, sd²)
+function rankProbs(b, sd) {
+  const N = 240, lo = Math.min(...b) - 6 * sd, dx = (Math.max(...b) + 6 * sd - lo) / N;
+  const P = b.map(() => [0, 0, 0, 0]);
+  for (let s = 0; s < N; s++) {
+    const x = lo + (s + 0.5) * dx, up = b.map(m => 1 - ncdf((x - m) / sd));
+    b.forEach((m, k) => {
+      let dist = [1];
+      up.forEach((q, j) => {
+        if (j === k) return;
+        const nx = dist.map(v => v * (1 - q)).concat(0);
+        dist.forEach((v, i) => { nx[i + 1] += v * q; });
+        dist = nx;
+      });
+      const f = npdf((x - m) / sd) / sd * dx;
+      dist.forEach((v, r) => { P[k][r] += f * v; });
+    });
+  }
+  return P;
+}
+
+function seatCls(st, k) {
+  const d = st.ep[k] - 1.5;
+  if (!st.sd || Math.abs(d) <= Z90 * st.sd[k]) return "";
+  return (d > 0 ? "fav" : "unf") + (Math.abs(d) >= LEAN_GAP ? "2" : "");
+}
+const lean = (v, pos, neg) => Math.abs(v) < 0.005 ? "even" : `${v > 0 ? pos : neg} +${Math.abs(v).toFixed(2)}`;
+const verdictText = st => st.vd == null ? "" : VERDICTS[st.vd] + (st.vd >= 2 ? " · " + SEATS[st.best] : "");
+const pctTxt = v => v >= 0.995 ? ">99%" : v <= 0.005 ? "<1%" : Math.round(100 * v) + "%";
 
 function mergeByMotion(occs) {
   const groups = new Map();
   for (const o of occs) {
     let g = groups.get(o.mi);
     if (!g) groups.set(o.mi, g = { mi: o.mi, text: o.text, info: "", tags: o.tags,
-                                   occ: [], wsum: 0, sum: [0, 0, 0, 0], adj: o.adj });
-    if (o.adj != null && (g.adj == null || o.adj < g.adj)) g.adj = o.adj;
+                                   occ: [], rooms: 0, w: 0, sum: [0, 0, 0, 0], v: 0 });
+    const w = Math.max(o.rooms, 1);
     g.info = g.info || o.info;
     g.occ.push({ ti: o.ti, rname: o.rname, rooms: o.rooms });
-    g.wsum += o.rooms;
-    for (let i = 0; i < 4; i++) g.sum[i] += o.sides[i] * o.rooms;
+    g.rooms += o.rooms;
+    g.w += w;
+    g.v += o.sig2 * w;
+    for (let i = 0; i < 4; i++) g.sum[i] += o.sides[i] * w;
   }
-  return [...groups.values()].map(g => {
-    const sides = g.sum.map(s => s / (g.wsum || 1));
-    return { mi: g.mi, occ: g.occ, text: g.text, info: g.info, tags: g.tags, rooms: g.wsum,
-             sides, ...benches(sides), bal: balStd(sides), adj: g.adj };
-  });
+  return [...groups.values()].map(g => ({ mi: g.mi, occ: g.occ, text: g.text, info: g.info,
+    tags: g.tags, rooms: g.rooms, st: seatStats(g.sum.map(s => s / g.w), g.v / g.w) }));
 }
-const occOf = b => ({ ti: b[0], rname: b[1], text: b[2], info: b[3], tags: b[4],
-                      rooms: b[5], sides: centre(b.slice(7, 11)), adj: b[11], mi: b[12] });
+const occOf = b => {
+  const sides = centre(b.slice(7, 11));
+  // the payload's imbalance score is sqrt(spread² + 0.75·mean σ²), so σ² can be read back from it
+  const sig2 = Math.max(0, ((b[11] ?? 0) ** 2 - sides.reduce((s, v) => s + v * v, 0) / 4) / 0.75);
+  return { ti: b[0], rname: b[1], text: b[2], info: b[3], tags: b[4], rooms: b[5], sides, sig2, mi: b[12] };
+};
 const balLex = text => text.toLowerCase().includes(balMoQ);
 function buildBalance() {
-  const minBSv = balMinBS == null ? null : balMinBS;
-  return mergeByMotion((D.balance || [])
+  const rows = mergeByMotion((D.balance || [])
     .filter(b => b[5] >= balMinRooms)
-    .filter(b => minBSv == null || (b[6] != null && SCALE(b[6]) >= minBSv))
+    .filter(b => balMinBS == null || (b[6] != null && SCALE(b[6]) >= balMinBS))
     .filter(b => b[4].some(t => balTags.has(t)))
     .filter(b => !balMoQ || balLex(b[2]))
     .filter(b => !balTourQ || T[b[0]].n.toLowerCase().includes(balTourQ))
     .map(occOf));
+  return balVerdict === "" ? rows : rows.filter(r => r.st.vd === +balVerdict);
 }
 let balAllCache = null;
 function balAll() {
@@ -841,57 +905,130 @@ function balAll() {
   return balAllCache;
 }
 function avgRow(rows) {
-  const n = rows.length || 1;
-  const sides = [0, 1, 2, 3].map(i => rows.reduce((s, r) => s + r.sides[i], 0) / n);
-  const av = rows.filter(r => r.adj != null);
-  return { sides, ...benches(sides), bal: rows.reduce((s, r) => s + r.bal, 0) / n,
-           adj: av.length ? av.reduce((s, r) => s + r.adj, 0) / av.length : null };
+  const rooms = rows.reduce((s, r) => s + r.rooms, 0), w = rooms || 1;
+  const ep = [0, 1, 2, 3].map(k => rows.reduce((s, r) => s + r.st.ep[k] * r.rooms, 0) / w);
+  return { rooms, st: { ep, opp: dot(W_OPP, ep), open: dot(W_OPEN, ep),
+                        gap: Math.max(...ep) - Math.min(...ep), vd: null } };
 }
 const BAL_COLS = [
-  { k: "og", t: "OG", get: x => x.sides[0] }, { k: "oo", t: "OO", get: x => x.sides[1] },
-  { k: "cg", t: "CG", get: x => x.sides[2] }, { k: "co", t: "CO", get: x => x.sides[3] },
-  { k: "gov", t: "Gov", get: x => x.gov }, { k: "opp", t: "Opp", get: x => x.opp },
-  { k: "opening", t: "Opn", get: x => x.opening }, { k: "closing", t: "Cls", get: x => x.closing },
-  { k: "bal", t: "Balance", get: x => x.bal },
-
-  { k: "adj", t: "Evidence", get: x => x.adj == null ? null : -x.adj },
+  { k: "rooms", t: "Rooms", get: x => x.rooms, cell: x => x.rooms },
+  ...SEATS.map((s, k) => ({ k: s.toLowerCase(), t: s, tip: "Expected points against equal teams (1.50 = fair)",
+    get: x => x.st.ep[k], cell: x => x.st.ep[k].toFixed(2), cls: x => seatCls(x.st, k) })),
+  { k: "opp", t: "Bench", tip: "Opp minus Gov", get: x => x.st.opp, cell: x => lean(x.st.opp, "Opp", "Gov") },
+  { k: "open", t: "Half", tip: "Opening minus closing", get: x => x.st.open, cell: x => lean(x.st.open, "Opn", "Cls") },
+  { k: "bal", t: "Balance", tip: "Typical distance from 1.50, uncertainty included. Lower is better",
+    get: x => x.st.bal ?? 0, cell: x => x.st.sd ? "±" + x.st.bal.toFixed(2) : "" },
+  { k: "vd", t: "Verdict", left: true, get: x => x.st.vd * 10 + x.st.gap,
+    cell: x => verdictText(x.st), cls: () => "vd" },
 ];
+const balCells = r => BAL_COLS.map(c => {
+  const cl = [c.left ? "" : "n", c.cls ? c.cls(r) : ""].filter(Boolean).join(" ");
+  const ttl = c.ttl ? c.ttl(r) : "";
+  return `<td${cl ? ` class="${cl}"` : ""}${ttl ? ` title="${ttl}"` : ""}>${c.cell(r)}</td>`;
+}).join("");
 const BAL_PAGE = 300;
 let balRows = [], balInfoOpen = -1, balShown = 0;
 function toggleBalInfo(i) { balInfoOpen = balInfoOpen === i ? -1 : i; fillBalance(balShown); }
 
+function chamber(st) {
+  const e = st.ep, f = v => v.toFixed(2), avg = (a, b) => `<td class="mut">${f((e[a] + e[b]) / 2)}</td>`;
+  const seat = k => `<td class="${seatCls(st, k)}">${SEATS[k]}<br><b>${f(e[k])}</b></td>`;
+  return `<table class="chamber"><tr><th></th><th>Gov</th><th>Opp</th><th class="mut">avg</th></tr>
+    <tr><th>Opening</th>${seat(0)}${seat(1)}${avg(0, 1)}</tr>
+    <tr><th>Closing</th>${seat(2)}${seat(3)}${avg(2, 3)}</tr>
+    <tr><th class="mut">avg</th>${avg(0, 2)}${avg(1, 3)}<td class="mut"></td></tr></table>`;
+}
+function balFacts(r) {
+  const st = r.st, nt = new Set(r.occ.map(o => o.ti)).size;
+  const rng = (v, sd, pos, neg) => `${lean(v, pos, neg)} <span class="mut">(${
+    (Math.abs(v) - Z90 * sd).toFixed(2)} to ${(Math.abs(v) + Z90 * sd).toFixed(2)})</span>`;
+  const pBest = rankProbs(st.b, Math.max(st.sg, 0.01))[st.best][0];
+  const rating = Math.round((SCALE((st.b[st.best] - st.b[st.worst]) / 2) - SCALE(0)) / 5) * 5;
+  return `<table class="d mini kv"><tbody>
+    <tr><th>Verdict</th><td>${VERDICTS[st.vd]}</td></tr>
+    <tr><th>Rooms</th><td>${r.rooms} at ${nt} tournament${nt === 1 ? "" : "s"}</td></tr>
+    <tr><th>Best seat</th><td>${SEATS[st.best]} <span class="mut">(${pctTxt(pBest)} likely)</span></td></tr>
+    <tr><th>Bench</th><td>${rng(st.opp, st.sdOpp, "Opp", "Gov")}</td></tr>
+    <tr><th>Half</th><td>${rng(st.open, st.sdOpen, "Opn", "Cls")}</td></tr>
+    <tr><th>Best − worst</th><td>${st.gap.toFixed(2)} <span class="mut">(about ${rating} rating points per speaker)</span></td></tr>
+  </tbody></table>`;
+}
+function rangeBar(e, lo, hi) {
+  const X = v => (4 + (Math.min(Math.max(v, 0.5), 2.5) - 0.5) * 76).toFixed(1);
+  return `<svg width="160" height="14" style="display:block"><title>${lo.toFixed(2)} to ${hi.toFixed(2)}</title>
+    <line x1="4" y1="7" x2="156" y2="7" stroke="#ddd"/>
+    <line x1="${X(1.5)}" y1="0" x2="${X(1.5)}" y2="14" stroke="#888" stroke-dasharray="2 2"/>
+    <line x1="${X(lo)}" y1="7" x2="${X(hi)}" y2="7" stroke="#000080" stroke-width="2"/>
+    <circle cx="${X(e)}" cy="7" r="3" fill="#000080"/></svg>`;
+}
+function seatTable(st) {
+  const fin = rankProbs(st.b, Math.SQRT2), p = v => Math.round(100 * v) + "%";
+  const lo = k => Math.max(0, st.ep[k] - Z90 * st.sd[k]), hi = k => Math.min(3, st.ep[k] + Z90 * st.sd[k]);
+  return `<b>Finishing positions</b>
+    <table class="d mini"><thead><tr><th>Seat</th><th class="n">Points</th>
+      <th title="90% range, dashed line at 1.50">Range</th><th class="n">1st</th><th class="n">2nd</th>
+      <th class="n">3rd</th><th class="n">4th</th><th class="n">Top 2</th></tr></thead><tbody>${
+    SEATS.map((s, k) => `<tr><td>${s}</td><td class="n ${seatCls(st, k)}">${st.ep[k].toFixed(2)}</td>
+      <td>${rangeBar(st.ep[k], lo(k), hi(k))}</td>${fin[k].map(v => `<td class="n">${p(v)}</td>`).join("")}
+      <td class="n">${p(fin[k][0] + fin[k][1])}</td></tr>`).join("")}</tbody></table>`;
+}
+const rawCache = new Map();
+// a round's raw Tabbycat numbers rebuilt from careers: mean points per seat, or the share advancing in an elim
+function rawSeats(o) {
+  const key = o.ti + "|" + o.rname;
+  if (rawCache.has(key)) return rawCache.get(key);
+  const rounds = T[o.ti].rounds, ridx = rounds.findIndex(r => r[2] === o.rname);
+  const elim = ridx >= 0 && rounds[ridx][1] === "E", team = new Map();
+  if (ridx >= 0) derived.forEach(d => (C[d.i] || []).forEach(e => {
+    if (e[0] !== o.ti) return;
+    for (const r of e[3]) if (r[0] === ridx && r[2] >= 0 && r[2] < 4) team.set((e[1] || d.i) + "|" + r[2], r);
+  }));
+  const n = [0, 0, 0, 0], sum = [0, 0, 0, 0];
+  for (const r of team.values()) { n[r[2]]++; sum[r[2]] += elim ? +(r[1] === 10) : r[1]; }
+  const out = n.some(Boolean) ? { elim, n, avg: sum.map((s, k) => n[k] ? s / n[k] : null) } : null;
+  rawCache.set(key, out);
+  return out;
+}
+function rawTable(r) {
+  const rows = r.occ.map(o => [o, rawSeats(o)]).filter(([, x]) => x);
+  if (!rows.length) return "";
+  const cell = (x, v) => v == null ? "—" : x.elim ? Math.round(100 * v) + "% adv." : v.toFixed(2);
+  return `<b>Tabbycat averages</b>
+    <table class="d mini"><thead><tr><th>Round</th><th class="n">Rooms</th>${
+      SEATS.map(s => `<th class="n">${s}</th>`).join("")}</tr></thead><tbody>${
+    rows.map(([o, x]) => `<tr><td><a href="#" data-t="${o.ti}">${esc(T[o.ti].n)}</a> &middot; ${esc(o.rname)}</td>
+      <td class="n">${Math.max(...x.n)}</td>${x.avg.map(v => `<td class="n">${cell(x, v)}</td>`).join("")}</tr>`
+    ).join("")}
+    <tr class="pool"><td title="Adjusted for team strength, all rounds pooled">Adjusted</td><td class="n">${r.rooms}</td>${
+      r.st.ep.map(v => `<td class="n">${v.toFixed(2)}</td>`).join("")}</tr></tbody></table>`;
+}
 function similarPanel(r) {
-  const lst = (D.nbr || [])[r.mi] || [];
-  if (!lst.length) return "";
-  const all = balAll();
-  const fv = v => `${v >= 0 ? "+" : ""}${v.toFixed(1)}`;
-  const body = lst.map(([mi]) => {
-    const g = all.get(mi);
-    if (!g) return "";
-    const o = g.occ[0];
-    return `<tr>
-      <td>${esc(g.text)}<div class="sub mut">${
-        o ? `<a href="#" data-t="${o.ti}">${esc(T[o.ti].n)}</a> &middot; ${esc(o.rname)}` : ""}${
-        g.occ.length > 1 ? ` &middot; +${g.occ.length - 1} more` : ""}</div></td>
-      <td class="n">${fv(g.gov)}</td><td class="n">${fv(g.opp)}</td>
-      <td class="n">${fv(g.bal)}</td></tr>`;
+  const all = balAll(), gs = ((D.nbr || [])[r.mi] || []).map(([mi]) => all.get(mi)).filter(Boolean);
+  if (!gs.length) return "";
+  const cells = x => `<td class="n">${x.rooms}</td><td class="n">${lean(x.st.opp, "Opp", "Gov")}</td>
+    <td class="n">${lean(x.st.open, "Opn", "Cls")}</td><td class="n">${x.st.sd ? "±" + x.st.bal.toFixed(2) : ""}</td>
+    <td class="vd">${verdictText(x.st)}</td>`;
+  const body = gs.map(g => { const o = g.occ[0]; return `<tr>
+      <td>${esc(g.text)}<div class="sub mut"><a href="#" data-t="${o.ti}">${esc(T[o.ti].n)}</a> &middot; ${
+        esc(o.rname)}${g.occ.length > 1 ? ` &middot; +${g.occ.length - 1} more` : ""}</div></td>${cells(g)}</tr>`;
   }).join("");
   return `<div class="simwrap"><b>Similar motions</b>
-    <table class="d sim"><thead><tr>
-      <th>Motion</th><th class="n">Gov</th><th class="n">Opp</th>
-      <th class="n">Balance</th></tr></thead><tbody>${body}</tbody></table></div>`;
+    <table class="d sim"><thead><tr><th>Motion</th><th class="n">Rooms</th><th class="n">Bench</th>
+      <th class="n">Half</th><th class="n">Balance</th><th>Verdict</th></tr></thead><tbody>${body}
+      <tr class="pool"><td>Average</td>${cells(avgRow(gs))}</tr></tbody></table></div>`;
 }
-const fvBal = v => v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}`;
+const balDetail = r => `<div class="motion">${
+  r.info ? `<b>Infoslide</b><div class="info">${esc(r.info)}</div>` : ""}
+  <div class="bal">${chamber(r.st)}${balFacts(r)}</div>
+  ${seatTable(r.st)}${rawTable(r)}${similarPanel(r)}</div>`;
+
 function balRowsHtml(from, to) {
-  const ncol = BAL_COLS.length + 1;
-  return balRows.slice(from, to).map((r, k) => { const i = from + k; return `<tr>
+  return balRows.slice(from, to).map((r, k) => { const i = from + k; return `<tr${r.st.vd === 0 ? ' class="thin"' : ""}>
     <td><a href="#" data-bi="${i}">${esc(r.text)}</a>
       <div class="sub mut">${r.occ.map(o =>
         `<a href="#" data-t="${o.ti}">${esc(T[o.ti].n)}</a> &middot; ${esc(o.rname)}`).join(", ")}</div></td>${
-      BAL_COLS.map(c => `<td class="n">${fvBal(c.get(r))}</td>`).join("")}</tr>${
-      i === balInfoOpen ? `<tr><td colspan="${ncol}">
-        <div class="motion">${r.info ? `<b>Infoslide</b><div class="info">${esc(r.info)}</div>` : ""}${
-        similarPanel(r)}</div></td></tr>` : ""}`; }).join("");
+      balCells(r)}</tr>${
+      i === balInfoOpen ? `<tr><td colspan="${BAL_COLS.length + 1}">${balDetail(r)}</td></tr>` : ""}`; }).join("");
 }
 function growBalance() {
   if (balShown >= balRows.length) return;
@@ -903,24 +1040,31 @@ function fillBalance(shown) {
   const rows = buildBalance();
   const col = BAL_COLS.find(c => c.k === balSort.k);
   const sortGet = balSort.k === "mo" ? (x => x.text.toLowerCase())
-    : (col ? col.get : (x => x.bal));
+    : (col ? col.get : (x => x.st.bal));
   rows.sort((a, b) => { const x = sortGet(a), y = sortGet(b);
     return x === y ? 0 : (x < y ? -1 : 1) * balSort.dir; });
   balRows = rows;
-  const avg = avgRow(rows);
-  $("balcount").textContent = rows.length + " motions";
+  const nmo = rows.length + (rows.length === 1 ? " motion" : " motions");
+  $("balcount").textContent = nmo;
   const arrow = k => k === balSort.k ? (balSort.dir < 0 ? " ▾" : " ▴") : "";
   // only a screenful is in the DOM; scrolling appends the rest, so typing stays responsive
   balShown = Math.min(Math.max(shown || 0, BAL_PAGE), rows.length);
   $("baltbl").innerHTML = `<table class="d"><thead><tr>
     <th data-bs="mo">Motion${arrow("mo")}</th>${
-    BAL_COLS.map(c => `<th class="n" data-bs="${c.k}">${c.t}${arrow(c.k)}</th>`).join("")}
+    BAL_COLS.map(c => `<th${c.left ? "" : ' class="n"'} data-bs="${c.k}"${c.tip ? ` title="${c.tip}"` : ""}>${c.t}${arrow(c.k)}</th>`).join("")}
   </tr></thead><tbody id="balbody">
-    <tr class="avgrow"><td class="mut">Average (${rows.length} motions)</td>${
-      BAL_COLS.map(c => `<td class="n">${fvBal(c.get(avg))}</td>`).join("")}</tr>
+    <tr class="avgrow"><td class="mut">Average (${nmo})</td>${balCells(avgRow(rows))}</tr>
     ${balRowsHtml(0, balShown)}
   </tbody></table>`;
 }
+const BAL_HELP = `<details class="help"><summary>How to read this table</summary>
+  <table class="d mini kv"><tbody>
+    <tr><th>OG OO CG CO</th><td>Expected points against equal teams, 0 to 3 (1.50 = fair)</td></tr>
+    <tr><th>Balance</th><td>Typical distance from 1.50 (lower is better)</td></tr>
+    <tr><th>vs Tabbycat</th><td>Tabbycat averages points per team, so team strength disparities on a given position
+      may skew raw points. We adjust for team strength and estimate what we'd expect the balance to look
+      like with balanced teams.</td></tr>
+  </tbody></table></details>`;
 function renderBalance(m) {
   if (!balTags) balTags = new Set(D.tags.map((_, i) => i));
   const allOn = balTags.size === D.tags.length;
@@ -934,6 +1078,9 @@ function renderBalance(m) {
         <input type="number" id="brm" min="1" step="1" style="width:64px" value="${balMinRooms || ""}"></div>
       <div class="f"><label for="bbs">Min tournament break strength</label>
         <input type="number" id="bbs" step="50" style="width:90px" value="${balMinBS ?? ""}"></div>
+      <div class="f"><label for="bvd">Verdict</label>
+        <select id="bvd"><option value="">All</option>${VERDICTS.map((v, i) =>
+          `<option value="${i}"${String(i) === balVerdict ? " selected" : ""}>${v}</option>`).reverse().join("")}</select></div>
       <div class="f"><label>&nbsp;</label><button class="btn" id="breset">reset</button></div>
       <div class="f"><label>&nbsp;</label><span class="count" id="balcount"></span></div>
     </div>
@@ -942,6 +1089,7 @@ function renderBalance(m) {
       D.tags.map((t, i) =>
       `<label><input type="checkbox" data-bt="${i}"${balTags.has(i) ? " checked" : ""}> ${esc(cap(t))}</label>`
       ).join(" ")}</div><div class="tagrow"></div></div>
+    ${BAL_HELP}
     <div class="tbl" id="baltbl"></div>
   </div>`;
   watchTagf();
@@ -961,9 +1109,10 @@ function renderBalance(m) {
     balMinBS = v === "" ? null : +v;
     fillBalance();
   };
+  $("bvd").onchange = () => { balVerdict = $("bvd").value; fillBalance(); };
   $("breset").onclick = () => {
     balMinRooms = 0; balMinBS = null; balTags = new Set(D.tags.map((_, i) => i));
-    balMoQ = ""; balTourQ = "";
+    balMoQ = ""; balTourQ = ""; balVerdict = "";
     renderBalance(m);
   };
   const syncAll = () => { $("btall").checked = balTags.size === D.tags.length; };
@@ -1380,7 +1529,7 @@ function onMainClick(e) {
   else if ((el = hit("th[data-bs]"))) {
     const k = el.dataset.bs;
     if (balSort.k === k) balSort.dir = -balSort.dir;
-    else balSort = { k, dir: k === "mo" ? 1 : -1 };
+    else balSort = { k, dir: k === "mo" || k === "bal" ? 1 : -1 };
     fillBalance();
   }
   else if ((el = hit("th[data-js]"))) {
