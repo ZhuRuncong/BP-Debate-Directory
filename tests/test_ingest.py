@@ -77,3 +77,10 @@ def test_iso_date_drops_half_typed_values():
     assert sheet.iso_date("2024-02-") is None
     assert sheet.iso_date("") is None
     assert sheet.iso_date("2024-02-03") == "2024-02-03"
+
+
+def test_school_tournaments_are_never_crawled():
+    uni = {"url": "http://tab/x/", "to_skip": "", "level": "University"}
+    assert sheet.crawlable(uni)
+    assert not sheet.crawlable({**uni, "level": "School"})
+    assert sheet.crawlable({"url": "http://tab/x/", "to_skip": ""})  # an older sheet without the column

@@ -43,6 +43,7 @@ def fetch_rows():
             "format": (row.get("format") or "").strip(),
             "speaking_class": (row.get("speaking_class") or "").strip(),
             "to_skip": (row.get("to_skip") or "").strip(),
+            "level": (row.get("level") or "").strip(),
         })
     return out
 
@@ -53,5 +54,8 @@ def crawlable(row):
     if any(x in row["url"] for x in SKIP_URL_PARTS):
         return False
     if row["to_skip"]:
+        return False
+    # the directory is university debating; school tournaments stay out whatever their format
+    if row.get("level", "").casefold() == "school":
         return False
     return True
