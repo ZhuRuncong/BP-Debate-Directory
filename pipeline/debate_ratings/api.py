@@ -8,11 +8,12 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
 
 from . import db, form, job, pipeline, tabbycat
 from .idnorm import canon
 from .rooms import TEAM_RENAME, is_anon
-from .settings import FORM_POLL_MINUTES, INGEST_POLL_MINUTES, ONGOING_POLL_MINUTES
+from .settings import FORM_POLL_MINUTES, INGEST_HOUR, INGEST_TZ, INGEST_WEEKDAY, ONGOING_POLL_MINUTES
 
 RUN_OPTIONS = ("force", "fit_only", "skip_ingest", "publish_anyway", "refit", "requests")
 LOG_TAIL = 200
@@ -752,18 +753,38 @@ def poll_ongoing(app, minutes):
         time.sleep(minutes * 60)
 
 
-def poll_ingest(app, minutes):
-    """Sync the sheet and ingest any newly-due tournaments; rebuilds only if something's new."""
+INGEST_RETRIES, INGEST_RETRY_SECONDS = 36, 600
+
+
+def next_ingest(now: datetime.datetime) -> datetime.datetime:
+    """The first weekly ingest slot after `now`; arithmetic on local time keeps 9am across DST."""
+    local = now.astimezone(ZoneInfo(INGEST_TZ))
+    slot = local.replace(hour=INGEST_HOUR, minute=0, second=0, microsecond=0)
+    slot += datetime.timedelta(days=(INGEST_WEEKDAY - local.weekday()) % 7)
+    return slot if slot > local else slot + datetime.timedelta(days=7)
+
+
+def poll_ingest(app):
+    """At each weekly slot, sync the sheet and ingest newly-due tournaments; rebuilds only if something's new."""
     while True:
-        try:
-            code, out = app.trigger_run({})
+        now = datetime.datetime.now(datetime.UTC)
+        slot = next_ingest(now)
+        print("ingest poll: next run %s" % slot.isoformat(), flush=True)
+        time.sleep((slot - now).total_seconds())
+        # a run already going (409) would cost the whole week; wait for it instead
+        for _ in range(INGEST_RETRIES):
+            try:
+                code, out = app.trigger_run({})
+            except Exception as e:
+                print("ingest poll failed: %s: %s" % (type(e).__name__, e), flush=True)
+                break
             if code == 202:
                 print("ingest poll: sheet sync + ingest run started", flush=True)
-            elif code != 409:  # 409 = a run is already in progress; just retry next cycle
+                break
+            if code != 409:
                 print("ingest poll: unexpected response %d: %s" % (code, out), flush=True)
-        except Exception as e:
-            print("ingest poll failed: %s: %s" % (type(e).__name__, e), flush=True)
-        time.sleep(minutes * 60)
+                break
+            time.sleep(INGEST_RETRY_SECONDS)
 
 
 def main():
@@ -780,8 +801,8 @@ def main():
         print("form polling off", flush=True)
     if ONGOING_POLL_MINUTES > 0:
         threading.Thread(target=poll_ongoing, args=(Handler.app, ONGOING_POLL_MINUTES), daemon=True).start()
-    if INGEST_POLL_MINUTES > 0:
-        threading.Thread(target=poll_ingest, args=(Handler.app, INGEST_POLL_MINUTES), daemon=True).start()
+    if INGEST_HOUR >= 0:
+        threading.Thread(target=poll_ingest, args=(Handler.app,), daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print("admin api listening on :%d" % port, flush=True)
     server.serve_forever()

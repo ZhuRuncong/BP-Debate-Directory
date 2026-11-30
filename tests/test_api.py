@@ -484,3 +484,16 @@ def test_a_finished_tab_never_unhides_a_redacted_debater(monkeypatch):
     pipeline.run_pipeline(conn, fit_only=True, publish_anyway=True, log=lambda *a, **k: None)
     assert "Edward Delta" not in names() and "Ann Alpha" in names()
     assert conn.artifacts["hidden"]["players"] == ["edward delta"]
+
+
+def test_ingest_runs_mondays_at_9am_new_york_through_daylight_saving():
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    ny = ZoneInfo("America/New_York")
+    at = lambda *a: dt.datetime(*a, tzinfo=ny)
+    assert api.next_ingest(at(2026, 11, 30, 8, 59)) == at(2026, 11, 30, 9, 0)   # Monday, just before
+    assert api.next_ingest(at(2026, 11, 30, 9, 0)) == at(2026, 12, 7, 9, 0)    # on the slot: next week
+    assert api.next_ingest(at(2026, 12, 2, 12, 0)) == at(2026, 12, 7, 9, 0)    # mid-week
+    nxt = api.next_ingest(dt.datetime(2027, 3, 12, 12, 0, tzinfo=dt.UTC))      # clocks go forward 14 Mar
+    assert (nxt.astimezone(ny).hour, nxt.astimezone(ny).weekday()) == (9, 0)
+    assert nxt.utcoffset() == dt.timedelta(hours=-4)
