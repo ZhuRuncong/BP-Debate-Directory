@@ -1,6 +1,8 @@
 import collections
 import json
 
+import httpx
+from debate_ratings import tabbycat
 from debate_ratings.payload import elim_info
 from debate_ratings.rooms import find_chair, speaks_by_team
 from debate_ratings.tabbycat import group_rooms, parse_results_page, parse_speaker_tab
@@ -123,3 +125,34 @@ def test_find_chair():
     assert find_chair(lookup, 2, frozenset("abcd")) is None
     tied = {"1": [(frozenset("abcx"), "j1"), (frozenset("abcy"), "j2")]}
     assert find_chair(tied, 1, frozenset("abcd")) is None
+
+
+API = "http://tab.example/api/v1/tournaments/fix"
+
+
+def test_fetch_positions_places_each_speaker(monkeypatch):
+    def rd(seq, *pos):
+        return {"round": f"{API}/rounds/{seq}", "speeches": [{"position": p} for p in pos]}
+
+    pages = {
+        f"{API}/speakers": [{"url": "s1", "name": "Ann  Alpha"}, {"url": "s2", "name": "Bob Alpha"},
+                            {"url": "s3", "name": "Sam Same"}, {"url": "s4", "name": "Sam Same"},
+                            {"url": "s5", "name": "Hidden", "anonymous": True}],
+        f"{API}/speakers/standings/rounds": [
+            {"speaker": "s1", "rounds": [rd(1, 1), rd(2, 2), rd(3)]},
+            {"speaker": "s2", "rounds": [rd(1, 2), rd(2, 1, 2)]},
+            {"speaker": "s3", "rounds": [rd(1, 1)]},
+            {"speaker": "s5", "rounds": [rd(1, 1)]}],
+    }
+    monkeypatch.setattr(tabbycat, "get_json", lambda url, timeout=40: pages[url])
+    assert tabbycat.fetch_positions("http://tab.example/fix/") == {
+        "ann alpha": {"1": "1", "2": "2"}, "bob alpha": {"1": "2", "2": "i"}}
+
+
+def test_fetch_positions_records_a_tab_without_the_api(monkeypatch):
+    def missing(url, timeout=40):
+        req = httpx.Request("GET", url)
+        raise httpx.HTTPStatusError("404", request=req, response=httpx.Response(404, request=req))
+
+    monkeypatch.setattr(tabbycat, "get_json", missing)
+    assert tabbycat.fetch_positions("http://tab.example/fix/") == {"_err": "404"}

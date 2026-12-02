@@ -103,11 +103,12 @@ def run_pipeline(conn, force=False, fit_only=False, skip_ingest=False,
     """Apply form requests and ingest, then rebuild; skips the rebuild when nothing changed unless forced."""
     db.migrate(conn)
     n_req = form.apply(conn, form.fetch(), log=log) if requests else 0
-    n_new = 0
+    n_new = n_pos = 0
     if not (fit_only or skip_ingest):
         n_new = ingest.run(conn, log=log)
-    res = {"ingested": n_new, "requests": n_req, "rebuilt": False}
-    if n_new or n_req or force or fit_only:
+        n_pos = ingest.backfill_positions(conn, log=log)
+    res = {"ingested": n_new, "positions": n_pos, "requests": n_req, "rebuilt": False}
+    if n_new or n_pos or n_req or force or fit_only:
         rows_b = rebuild(conn, log=log, publish_anyway=publish_anyway, refit=refit)
         res.update(rebuilt=True, n_speakers=len(rows_b))
     else:

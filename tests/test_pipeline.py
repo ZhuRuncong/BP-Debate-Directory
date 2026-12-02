@@ -3,7 +3,7 @@ import gzip
 import json
 
 import pytest
-from debate_ratings import board, fit, payload, pipeline, priors
+from debate_ratings import board, fit, ingest, payload, pipeline, priors, tabbycat
 
 from . import world
 
@@ -23,7 +23,7 @@ def test_run_pipeline_fit_only_publishes():
 def test_skip_ingest_without_force_skips_rebuild():
     conn = world.make_conn()
     res = pipeline.run_pipeline(conn, skip_ingest=True, log=QUIET)
-    assert res == {"ingested": 0, "requests": 0, "rebuilt": False}
+    assert res == {"ingested": 0, "positions": 0, "requests": 0, "rebuilt": False}
     assert conn.payloads == {}
 
 
@@ -361,3 +361,29 @@ def test_someone_split_off_does_not_block_a_merge_at_that_tab():
     pipeline.run_pipeline(conn, fit_only=True, publish_anyway=True, log=QUIET)
     keys = [[k for t in room["teams"] for k in t["roster"]] for (_r, _t, _s, room) in conn.rooms]
     assert not any("fay beta" in ks for ks in keys) and any("gus beta" in ks for ks in keys)
+
+
+def test_speaking_positions_ride_along_with_career_rounds():
+    conn = world.make_conn()
+    conn.raw_positions = {10: {"ann alpha": {"1": "1", "2": "i"}}, 90019: {"_err": "404"}}
+    pipeline.run_pipeline(conn, fit_only=True, log=QUIET)
+    data = json.loads(gzip.decompress(conn.payloads[("data", "gz")][1]))
+    rest = json.loads(gzip.decompress(conn.payloads[("rest", "gz")][1]))
+    names = [p[0] for p in data["players"]]
+    entry = next(e for e in rest["careers"][str(names.index("Ann Alpha"))]
+                 if data["tournaments"][e[0]]["n"] == "Fixture Open 2024")
+    rounds = data["tournaments"][entry[0]]["rounds"]
+    got = {rounds[r[0]][2]: entry[6][k] for k, r in enumerate(entry[3])}
+    assert (got["Round 1"], got["Round 2"], got["Grand Final"]) == ("1", "i", "0")
+    assert all(len(e) <= 6 for e in rest["careers"][str(names.index("Cara Alpha"))])
+
+
+def test_backfill_fetches_positions_once_and_retries_transient_failures(monkeypatch):
+    conn = world.make_conn()
+    monkeypatch.setattr(tabbycat, "fetch_positions", lambda url: (_ for _ in ()).throw(TimeoutError()))
+    assert ingest.backfill_positions(conn, log=QUIET) == 0
+    assert conn.raw_positions == {}
+    monkeypatch.setattr(tabbycat, "fetch_positions", lambda url: {"ann alpha": {"1": "1"}})
+    assert ingest.backfill_positions(conn, log=QUIET) == 1
+    assert conn.raw_positions == {10: {"ann alpha": {"1": "1"}}}
+    assert ingest.backfill_positions(conn, log=QUIET) == 0

@@ -1,5 +1,6 @@
 import datetime
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 from . import sheet, tabbycat
 from .settings import MIN_AGE_DAYS
@@ -79,6 +80,10 @@ def ingest_tournament(conn, row_id, name, url, start_date, today=None):
     except Exception:
         pass  # motions are optional; many tabs hide them
     judges = tabbycat.fetch_judges(rec)
+    try:
+        positions = tabbycat.fetch_positions(url)
+    except Exception:
+        positions = None  # backfill_positions retries it on a later run
     with conn.cursor() as cur:
         cur.execute(
             "INSERT INTO raw_tabs (row_id, payload) VALUES (%s, %s) "
@@ -94,6 +99,8 @@ def ingest_tournament(conn, row_id, name, url, start_date, today=None):
                 "INSERT INTO raw_judges (row_id, payload) VALUES (%s, %s) "
                 "ON CONFLICT (row_id) DO UPDATE SET payload = EXCLUDED.payload",
                 (row_id, json.dumps(judges, ensure_ascii=False)))
+        if positions is not None:
+            store_positions(cur, row_id, positions)
         cur.execute(
             "UPDATE tournaments SET status = 'ingested', error = NULL, "
             "fetched_at = now(), start_date = COALESCE(start_date, %s) "
@@ -101,6 +108,44 @@ def ingest_tournament(conn, row_id, name, url, start_date, today=None):
             (rec["date"], row_id))
     conn.commit()
     return rec
+
+
+def store_positions(cur, row_id, positions):
+    cur.execute(
+        "INSERT INTO raw_positions (row_id, payload) VALUES (%s, %s) "
+        "ON CONFLICT (row_id) DO UPDATE SET payload = EXCLUDED.payload",
+        (row_id, json.dumps(positions, ensure_ascii=False)))
+
+
+def backfill_positions(conn, log=print):
+    """Speaking positions for tournaments ingested before they were collected; returns how many gained some."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT t.row_id, t.source_url FROM tournaments t JOIN raw_tabs r USING (row_id) "
+            "LEFT JOIN raw_positions p USING (row_id) "
+            "WHERE p.row_id IS NULL AND coalesce(t.source_url, '') <> '' ORDER BY t.row_id")
+        todo = cur.fetchall()
+    if not todo:
+        return 0
+
+    def fetch(url):
+        try:
+            return tabbycat.fetch_positions(url)
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        got = list(pool.map(fetch, [u for _, u in todo]))
+    n = 0
+    with conn.cursor() as cur:
+        for (row_id, _url), positions in zip(todo, got, strict=True):
+            if positions is None:
+                continue
+            store_positions(cur, row_id, positions)
+            n += bool(positions) and "_err" not in positions
+    conn.commit()
+    log("speaking positions backfilled: %d of %d tournaments" % (n, len(todo)))
+    return n
 
 
 def mark_failed(conn, row_id, error):

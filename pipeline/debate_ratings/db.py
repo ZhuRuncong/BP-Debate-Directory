@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS raw_judges (
     row_id  integer PRIMARY KEY,
     payload jsonb NOT NULL
 );
+CREATE TABLE IF NOT EXISTS raw_positions (
+    row_id  integer PRIMARY KEY,
+    payload jsonb NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rooms (
     id      bigserial PRIMARY KEY,
     row_id  integer NOT NULL,

@@ -173,6 +173,7 @@ class Inputs:
     hidden_insts: set
     ongoing: list
     order: list
+    positions: dict = field(default_factory=dict)
 
     def pkey(self, name: str, row=None, team=None, unmerged=frozenset()) -> str:
         k = canon(name)
@@ -199,6 +200,13 @@ def load_inputs(conn) -> Inputs:
         for row_id, payload in cur.fetchall():
             if payload and not payload.get("_err"):
                 motions_by_row[str(row_id)] = payload
+
+    positions = {}
+    with conn.cursor() as cur:
+        cur.execute("SELECT row_id, payload FROM raw_positions")
+        for row_id, payload in cur.fetchall():
+            if payload and not payload.get("_err"):
+                positions[str(row_id)] = payload
 
     sco_games = collections.defaultdict(list)
     used_rows = set()
@@ -235,7 +243,8 @@ def load_inputs(conn) -> Inputs:
                        key=lambda t: t["n"]),
         sco_games=sco_games,
         used_rows=used_rows,
-        order=db.get_artifact(conn, PLAYER_IDS, []))
+        order=db.get_artifact(conn, PLAYER_IDS, []),
+        positions=positions)
 
 
 class PlayerIndex:
@@ -293,6 +302,7 @@ class TabTournament:
         self.prelim_seqs = prelim_seq_list(rec)
         self.teams = team_rosters(rec)
         self.spk = speaks_by_team(rec)
+        self.pos = inp.positions.get(str(rec["row"])) or {}
         self.unmerged = clashing_aliases(rec, inp.merges, inp.id_splits.get(str(rec["row"])))
         self.rmeta = []
         self.rp = {}
@@ -407,6 +417,9 @@ class TabTournament:
                     self.tspk[tk] += sc
                 # Wire format: [round idx, result, side idx, speaks(, expected points)].
                 e["r"].append([ridx, res, SIDES.index(side) if side in SIDES else -1, sc])
+                code = self.pos.get(keyname(p), {}).get(str(self.rmeta[ridx][0]))
+                if code:
+                    e.setdefault("pos", {})[ridx] = code
                 if acc is not None:
                     acc["refs"].append(e["r"][-1])
                 for q in roster:
@@ -551,12 +564,16 @@ class TabTournament:
         standing = {k: n + 1 for n, k in enumerate(order)}
         for i, e in self.tp.items():
             mates = [w.pid.id(m) for m, _ in e["mates"].most_common(4)]
-            # Career entry: [tid, team name, mate pids, rounds(, rank, field size)].
+            # Career entry: [tid, team name, mate pids, rounds(, rank, field size(, positions))],
+            # positions one character per round: "1"/"2" speaker, "i" iron, "0" unknown.
             row_c = [self.tid, e["team"], mates, e["r"]]
             rk = standing.get(e.get("tk"))
             if rk:
                 row_c.append(rk)
                 row_c.append(len(order))
+            if e.get("pos"):
+                row_c += [None] * (6 - len(row_c))
+                row_c.append("".join(e["pos"].get(r[0], "0") for r in e["r"]))
             w.careers[i].append(row_c)
         w.tours[-1]["field"] = len(self.tp)
 

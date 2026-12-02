@@ -48,10 +48,11 @@ class FakeCursor:
 
 class FakeConn:
     def __init__(self, raw_tabs=None, raw_motions=None, raw_judges=None,
-                 extra_games=None, artifacts=None, tournaments=None):
+                 extra_games=None, artifacts=None, tournaments=None, raw_positions=None):
         self.raw_tabs = dict(raw_tabs or {})
         self.raw_motions = dict(raw_motions or {})
         self.raw_judges = dict(raw_judges or {})
+        self.raw_positions = dict(raw_positions or {})
         self.extra_games = list(extra_games or [])
         self.artifacts = dict(artifacts or {})
         self.tournaments = dict(tournaments or {})
@@ -101,6 +102,14 @@ class FakeConn:
             return [(self.raw_motions[k],) for k in sorted(self.raw_motions)]
         if "SELECT payload FROM raw_judges" in q:
             return [(self.raw_judges[k],) for k in sorted(self.raw_judges)]
+        if "row_id, payload FROM raw_positions" in q:
+            return [(k, self.raw_positions[k]) for k in sorted(self.raw_positions)]
+        if "LEFT JOIN raw_positions" in q:
+            return [(k, t.get("source_url")) for k, t in sorted(self.tournaments.items())
+                    if k in self.raw_tabs and k not in self.raw_positions and t.get("source_url")]
+        if q.startswith("INSERT INTO raw_positions"):
+            self.raw_positions[params[0]] = json.loads(params[1])
+            return []
         if "SELECT DISTINCT row_id FROM rooms" in q:
             return [(r,) for r in sorted({r[0] for r in self.rooms})]
         if "SELECT payload FROM rooms" in q:

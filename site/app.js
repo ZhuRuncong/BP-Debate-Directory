@@ -340,12 +340,12 @@ let affFrom = "", affTo = "";
 const inRange = (day, from, to) =>
   (!from || day.slice(0, from.length) >= from) && (!to || day.slice(0, to.length) <= to);
 function tagAffinity(d, from, to) {
-  const per = new Map(), seats = [0, 1, 2, 3].map(() => ({ n: 0, sum: 0, pts: 0 }));
+  const per = new Map(), seats = [0, 1, 2, 3, 4, 5].map(() => ({ n: 0, sum: 0, pts: 0 }));
   let n0 = 0, s0 = 0;
   for (const e of (C[d.i] || [])) {
     const t = T[e[0]];
     if (!inRange(t.d || "", from, to)) continue;
-    for (const r of e[3]) {
+    for (const [k, r] of e[3].entries()) {
       const meta = t.rounds[r[0]];
       if (!meta || meta[1] !== "P" || r[1] < 0 || r[1] > 3 || r[4] == null) continue;
       const resid = r[1] - r[4];
@@ -359,6 +359,8 @@ function tagAffinity(d, from, to) {
         add(per.get(tg));
       }
       if (r[2] >= 0 && r[2] < 4) add(seats[r[2]]);
+      const sp = (e[6] || "")[k];
+      if (sp === "1" || sp === "2") add(seats[3 + +sp]);
     }
   }
   if (!n0) return null;
@@ -382,7 +384,10 @@ function affTables(d) {
       <tr><td class="mut" style="white-space:nowrap">Rounds</td>${
         rows.map(r => `<td class="n mut">${r.n}</td>`).join("")}</tr>
     </tbody></table></div>`;
-  return (a.tags.length ? table(a.tags.map(r => cap(D.tags[r.t] || "")), a.tags) : "") + table(SEATS, a.seats);
+  // speaker columns only once positions exist for this debater
+  const cols = a.seats[4].n + a.seats[5].n ? 6 : 4;
+  return (a.tags.length ? table(a.tags.map(r => cap(D.tags[r.t] || "")), a.tags) : "")
+    + table([...SEATS, "1st spk", "2nd spk"].slice(0, cols), a.seats.slice(0, cols));
 }
 function tagCard(d) {
   if (!tagAffinity(d, "", "")) return "";
@@ -447,15 +452,27 @@ function renderPlayer(m, i) {
   }
   legacyNotice(d);
 }
+const ROLES = [["PM", "DPM"], ["LO", "DLO"], ["MG", "GW"], ["MO", "OW"]];
+const roleOf = (side, code) => {
+  const r = ROLES[side];
+  return !r ? "" : code === "1" ? r[0] : code === "2" ? r[1] : code === "i" ? r.join("/") : "";
+};
 function roundsHtml(e, t) {
-  return `<div class="rounds">${e[3].map(r => {
+  const pos = e[6] || "";
+  return `<table class="d mini"><thead><tr><th>Round</th><th>Motion</th><th>Seat</th>${pos ? "<th>Speaker</th>" : ""}
+    <th class="n">Speaks</th><th>Result</th><th class="n" title="Expected from the room's ratings">Exp. pts</th>
+    </tr></thead><tbody>${e[3].map((r, k) => {
     const meta = t.rounds[r[0]];
     if (!meta) return "";
-    const side = r[2] >= 0 ? " " + D.sides[r[2]].toUpperCase() : "";
-    const res = meta[1] === "P" && r[1] >= 0 && r[1] <= 3 ? ` <b class="p${r[1]}">${["4th","3rd","2nd","1st"][r[1]]}</b>`
-      : r[1] === 10 ? ' <b class="p3">adv</b>' : r[1] === 11 ? ' <b class="p0">out</b>' : "";
-    return `${esc(meta[2])}${side}${res}${r[3] != null ? " " + n1(r[3]) : ""}`;
-  }).filter(Boolean).join(" &nbsp;|&nbsp; ")}</div>`;
+    const res = meta[1] === "P" && r[1] >= 0 && r[1] <= 3 ? `<b class="p${r[1]}">${["4th","3rd","2nd","1st"][r[1]]}</b>`
+      : r[1] === 10 ? '<b class="p3">adv</b>' : r[1] === 11 ? '<b class="p0">out</b>' : "";
+    const motion = (meta[5] || []).map(mo => esc(mo.t)).join("<br>");
+    return `<tr><td style="white-space:nowrap">${esc(meta[2])}</td>
+      <td>${motion || '<span class="mut">—</span>'}</td>
+      <td>${r[2] >= 0 ? D.sides[r[2]].toUpperCase() : ""}</td>${pos ? `<td>${roleOf(r[2], pos[k])}</td>` : ""}
+      <td class="n">${r[3] != null ? n1(r[3]) : ""}</td><td>${res}</td>
+      <td class="n">${r[4] != null ? r[4].toFixed(2) : ""}</td></tr>`;
+  }).join("")}</tbody></table>`;
 }
 function partners(i) {
   const cnt = new Map();
