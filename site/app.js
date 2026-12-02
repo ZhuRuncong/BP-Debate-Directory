@@ -681,8 +681,9 @@ function qualifiesJ(tid) {
   return bs != null && SCALE(bs) >= judgeMinBS;
 }
 const ROOM_WINDOW = 15;
-function judgeStats(j) {
-  const rows = (JC[j] || []).filter(r => qualifiesJ(r[0]));
+// the break-strength filter ranks the Judges list; a judge's own page shows everything
+function judgeStats(j, all = false) {
+  const rows = (JC[j] || []).filter(r => all || qualifiesJ(r[0]));
   let elim = 0, finals = 0, chaired = 0;
   for (const r of rows) {
     const meta = T[r[0]].rounds[r[1]];
@@ -765,7 +766,7 @@ function renderJudges(m) {
 const ROLE_LABEL = ["Panellist", "Chair", "Trainee"];
 
 function judgingCareer(j) {
-  const st = judgeStats(j), rows = (JC[j] || []).filter(r => qualifiesJ(r[0]));
+  const st = judgeStats(j, true), rows = JC[j] || [];
   if (!rows.length) return "";
   return `<div class="card"><h3>Judging Career</h3>
     <div class="scrollx" style="margin-bottom:12px"><table class="d" style="width:auto"><thead><tr>
@@ -819,8 +820,7 @@ function renderJudge(m, j) {
     ${crumb("judges", "judges")}
     <div class="phead"><h2>${esc(JN[j])}</h2>
       <div class="sub">Judge</div></div>
-    ${judgingCareer(j) || `<div class="card"><p class="mut">No rounds at tournaments
-      clearing the current break-strength filter.</p></div>`}
+    ${judgingCareer(j) || `<div class="card"><p class="mut">No judging rounds.</p></div>`}
   </div>`;
 }
 
