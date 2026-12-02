@@ -80,6 +80,8 @@ table.chamber td.unf{background:#fdd}table.chamber td.unf2{background:#fbb}
 table.d.mini{width:auto;background:#fff;margin:4px 0}
 table.d.mini th{background:#f4f4f4}
 tr.pool td{font-weight:bold;border-top:1px solid #bbb}
+.rtab .rnd{white-space:nowrap}
+.rtab .mrow{display:none}
 table.d.kv th{font-weight:normal;background:#f4f4f4;border-bottom:1px solid #e9e9e9}
 
 .card{border:1px solid var(--line);padding:12px 10px;margin-bottom:12px}
@@ -144,6 +146,13 @@ svg .ax{fill:#333;font-size:10px}
   .phead h2{font-size:19px}
   table.d.sim{min-width:0;width:100%}
   .tbl .motion{position:sticky;left:0;max-width:calc(100vw - 24px);overflow-x:auto}
+  table.d.rtab{position:sticky;left:0;font-size:11px;width:calc(100vw - 52px)}
+  table.d.rtab th,table.d.rtab td{padding:4px;white-space:normal}
+  .rtab .mcol{display:none}
+  .rtab .rnd{white-space:normal}
+  .rtab .mrow{display:table-row}
+  .rtab .mrow td{color:var(--dim);border-bottom:1px solid #ccc;padding-top:0}
+  .rtab tr:has(+ .mrow) td{border-bottom:0}
   .trow div{padding:0 4px}
   .thead div{padding:7px 4px}
 }

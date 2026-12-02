@@ -459,7 +459,7 @@ const roleOf = (side, code) => {
 };
 function roundsHtml(e, t) {
   const pos = e[6] || "";
-  return `<table class="d mini"><thead><tr><th>Round</th><th>Motion</th><th>Seat</th>${pos ? "<th>Speaker</th>" : ""}
+  return `<table class="d mini rtab"><thead><tr><th>Round</th><th class="mcol">Motion</th><th>Seat</th>${pos ? "<th>Speaker</th>" : ""}
     <th class="n">Speaks</th><th>Result</th><th class="n" title="Expected from the room's ratings">Exp. pts</th>
     </tr></thead><tbody>${e[3].map((r, k) => {
     const meta = t.rounds[r[0]];
@@ -467,11 +467,12 @@ function roundsHtml(e, t) {
     const res = meta[1] === "P" && r[1] >= 0 && r[1] <= 3 ? `<b class="p${r[1]}">${["4th","3rd","2nd","1st"][r[1]]}</b>`
       : r[1] === 10 ? '<b class="p3">adv</b>' : r[1] === 11 ? '<b class="p0">out</b>' : "";
     const motion = (meta[5] || []).map(mo => esc(mo.t)).join("<br>");
-    return `<tr><td style="white-space:nowrap">${esc(meta[2])}</td>
-      <td>${motion || '<span class="mut">—</span>'}</td>
+    return `<tr><td class="rnd">${esc(meta[2])}</td>
+      <td class="mcol">${motion || '<span class="mut">—</span>'}</td>
       <td>${r[2] >= 0 ? D.sides[r[2]].toUpperCase() : ""}</td>${pos ? `<td>${roleOf(r[2], pos[k])}</td>` : ""}
       <td class="n">${r[3] != null ? n1(r[3]) : ""}</td><td>${res}</td>
-      <td class="n">${r[4] != null ? r[4].toFixed(2) : ""}</td></tr>`;
+      <td class="n">${r[4] != null ? r[4].toFixed(2) : ""}</td></tr>${
+      motion ? `<tr class="mrow"><td colspan="7">${motion}</td></tr>` : ""}`;
   }).join("")}</tbody></table>`;
 }
 function partners(i) {
