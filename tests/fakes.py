@@ -106,7 +106,8 @@ class FakeConn:
             return [(k, self.raw_positions[k]) for k in sorted(self.raw_positions)]
         if "LEFT JOIN raw_positions" in q:
             return [(k, t.get("source_url")) for k, t in sorted(self.tournaments.items())
-                    if k in self.raw_tabs and k not in self.raw_positions and t.get("source_url")]
+                    if k in self.raw_tabs and "_v" not in self.raw_positions.get(k, {})
+                    and t.get("source_url")]
         if q.startswith("INSERT INTO raw_positions"):
             self.raw_positions[params[0]] = json.loads(params[1])
             return []

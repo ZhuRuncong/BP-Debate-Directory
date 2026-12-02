@@ -205,8 +205,11 @@ def load_inputs(conn) -> Inputs:
     with conn.cursor() as cur:
         cur.execute("SELECT row_id, payload FROM raw_positions")
         for row_id, payload in cur.fetchall():
-            if payload and not payload.get("_err"):
-                positions[str(row_id)] = payload
+            if not payload or payload.get("_err"):
+                continue
+            # rows fetched before scores were collected map each round straight to a position
+            positions[str(row_id)] = payload["s"] if "_v" in payload else {
+                nm: {q: [c, None] for q, c in rds.items()} for nm, rds in payload.items()}
 
     sco_games = collections.defaultdict(list)
     used_rows = set()
@@ -407,17 +410,21 @@ class TabTournament:
                     e = self.tp[i] = {"team": team, "tk": tk,
                                       "mates": collections.Counter(), "r": []}
                 sc = None
+                code, api_sc = self.pos.get(keyname(p), {}).get(str(self.rmeta[ridx][0])) or ("", None)
                 if is_prelim and pidx is not None:
                     s = self.spk.get(tk, {}).get(norm_name(p))
                     if s and pidx < len(s) and s[pidx] is not None:
-                        sc = round(float(s[pidx]), 2)
-                        if sc == int(sc):
-                            sc = int(sc)
+                        sc = float(s[pidx])
+                # the speaker tab leaves a round blank when a name doesn't match or a column didn't parse
+                if is_prelim and sc is None and api_sc is not None:
+                    sc = float(api_sc)
                 if sc is not None:
+                    sc = round(sc, 2)
+                    if sc == int(sc):
+                        sc = int(sc)
                     self.tspk[tk] += sc
                 # Wire format: [round idx, result, side idx, speaks(, expected points)].
                 e["r"].append([ridx, res, SIDES.index(side) if side in SIDES else -1, sc])
-                code = self.pos.get(keyname(p), {}).get(str(self.rmeta[ridx][0]))
                 if code:
                     e.setdefault("pos", {})[ridx] = code
                 if acc is not None:

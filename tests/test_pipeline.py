@@ -365,7 +365,9 @@ def test_someone_split_off_does_not_block_a_merge_at_that_tab():
 
 def test_speaking_positions_ride_along_with_career_rounds():
     conn = world.make_conn()
-    conn.raw_positions = {10: {"ann alpha": {"1": "1", "2": "i"}}, 90019: {"_err": "404"}}
+    conn.raw_positions = {10: {"_v": 2, "s": {"ann alpha": {"1": ["1", 99], "2": ["i", None]},
+                                              "zed beta": {"1": ["2", 74.5]}}},
+                          90019: {"_v": 2, "_err": "404"}}
     pipeline.run_pipeline(conn, fit_only=True, log=QUIET)
     data = json.loads(gzip.decompress(conn.payloads[("data", "gz")][1]))
     rest = json.loads(gzip.decompress(conn.payloads[("rest", "gz")][1]))
@@ -375,7 +377,22 @@ def test_speaking_positions_ride_along_with_career_rounds():
     rounds = data["tournaments"][entry[0]]["rounds"]
     got = {rounds[r[0]][2]: entry[6][k] for k, r in enumerate(entry[3])}
     assert (got["Round 1"], got["Round 2"], got["Grand Final"]) == ("1", "i", "0")
+    speaks = {rounds[r[0]][2]: r[3] for r in entry[3]}
+    assert speaks["Round 1"] == 78  # the speaker tab outranks the API's score
     assert all(len(e) <= 6 for e in rest["careers"][str(names.index("Cara Alpha"))])
+    zed = next(e for e in rest["careers"][str(names.index("Zed Beta"))])
+    assert {rounds[r[0]][2]: r[3] for r in zed[3]}["Round 1"] == 74.5  # blank on the tab, filled from the API
+
+
+def test_positions_fetched_before_scores_still_load():
+    conn = world.make_conn()
+    conn.raw_positions = {10: {"ann alpha": {"1": "1"}}}
+    pipeline.run_pipeline(conn, fit_only=True, log=QUIET)
+    data = json.loads(gzip.decompress(conn.payloads[("data", "gz")][1]))
+    rest = json.loads(gzip.decompress(conn.payloads[("rest", "gz")][1]))
+    names = [p[0] for p in data["players"]]
+    entry = next(e for e in rest["careers"][str(names.index("Ann Alpha"))] if len(e) > 6)
+    assert entry[6].count("1") == 1
 
 
 def test_backfill_fetches_positions_once_and_retries_transient_failures(monkeypatch):
@@ -383,7 +400,9 @@ def test_backfill_fetches_positions_once_and_retries_transient_failures(monkeypa
     monkeypatch.setattr(tabbycat, "fetch_positions", lambda url: (_ for _ in ()).throw(TimeoutError()))
     assert ingest.backfill_positions(conn, log=QUIET) == 0
     assert conn.raw_positions == {}
-    monkeypatch.setattr(tabbycat, "fetch_positions", lambda url: {"ann alpha": {"1": "1"}})
+    conn.raw_positions = {10: {"ann alpha": {"1": "1"}}}  # fetched before scores: due again
+    fresh = {"_v": 2, "s": {"ann alpha": {"1": ["1", 76.0]}}}
+    monkeypatch.setattr(tabbycat, "fetch_positions", lambda url: fresh)
     assert ingest.backfill_positions(conn, log=QUIET) == 1
-    assert conn.raw_positions == {10: {"ann alpha": {"1": "1"}}}
+    assert conn.raw_positions == {10: fresh}
     assert ingest.backfill_positions(conn, log=QUIET) == 0

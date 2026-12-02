@@ -132,7 +132,8 @@ API = "http://tab.example/api/v1/tournaments/fix"
 
 def test_fetch_positions_places_each_speaker(monkeypatch):
     def rd(seq, *pos):
-        return {"round": f"{API}/rounds/{seq}", "speeches": [{"position": p} for p in pos]}
+        return {"round": f"{API}/rounds/{seq}",
+                "speeches": [{"position": p, "score": 70 + p, "ghost": p == 2 and len(pos) > 1} for p in pos]}
 
     pages = {
         f"{API}/speakers": [{"url": "s1", "name": "Ann  Alpha"}, {"url": "s2", "name": "Bob Alpha"},
@@ -145,8 +146,8 @@ def test_fetch_positions_places_each_speaker(monkeypatch):
             {"speaker": "s5", "rounds": [rd(1, 1)]}],
     }
     monkeypatch.setattr(tabbycat, "get_json", lambda url, timeout=40: pages[url])
-    assert tabbycat.fetch_positions("http://tab.example/fix/") == {
-        "ann alpha": {"1": "1", "2": "2"}, "bob alpha": {"1": "2", "2": "i"}}
+    assert tabbycat.fetch_positions("http://tab.example/fix/") == {"_v": 2, "s": {
+        "ann alpha": {"1": ["1", 71], "2": ["2", 72]}, "bob alpha": {"1": ["2", 72], "2": ["i", 71]}}}
 
 
 def test_fetch_positions_records_a_tab_without_the_api(monkeypatch):
@@ -155,4 +156,4 @@ def test_fetch_positions_records_a_tab_without_the_api(monkeypatch):
         raise httpx.HTTPStatusError("404", request=req, response=httpx.Response(404, request=req))
 
     monkeypatch.setattr(tabbycat, "get_json", missing)
-    assert tabbycat.fetch_positions("http://tab.example/fix/") == {"_err": "404"}
+    assert tabbycat.fetch_positions("http://tab.example/fix/") == {"_v": 2, "_err": "404"}

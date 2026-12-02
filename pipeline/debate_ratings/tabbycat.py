@@ -383,9 +383,13 @@ def fetch_motions(url):
     return out
 
 
+POSITIONS_V = 2
+
+
 def fetch_positions(url):
-    """{speaker name: {round seq: "1" | "2" | ... | "i" for an iron}}, or {"_err": why} when the
-    tab can't serve it (old Tabbycat, private API); transport errors raise so a later run retries."""
+    """{"_v": 2, "s": {speaker name: {round seq: [position, score]}}}, position "1" | "2" | ... | "i"
+    for an iron; or {"_v": 2, "_err": why} when the tab can't serve it (old Tabbycat, private API).
+    Transport errors raise so a later run retries."""
     base, slug, _ = split_url(url)
     api = f"{base}/api/v1/tournaments/{slug}"
     try:
@@ -393,9 +397,9 @@ def fetch_positions(url):
                  if s.get("url") and s.get("name") and not s.get("anonymous")}
         standings = get_json(f"{api}/speakers/standings/rounds", timeout=120)
     except httpx.HTTPStatusError as e:
-        return {"_err": str(e.response.status_code)}
+        return {"_v": POSITIONS_V, "_err": str(e.response.status_code)}
     except ValueError:
-        return {"_err": "not json"}
+        return {"_v": POSITIONS_V, "_err": "not json"}
     shared = {n for n, c in collections.Counter(names.values()).items() if c > 1}
     out = {}
     for sp in standings:
@@ -404,10 +408,14 @@ def fetch_positions(url):
             continue
         for rd in sp.get("rounds") or []:
             m = re.search(r"/rounds/(\d+)", str(rd.get("round") or ""))
-            pos = sorted({s["position"] for s in rd.get("speeches") or [] if s.get("position")})
-            if m and pos:
-                out.setdefault(nm, {})[m.group(1)] = "i" if len(pos) > 1 else str(pos[0])
-    return out
+            speeches = [s for s in rd.get("speeches") or [] if s.get("position")]
+            if not m or not speeches:
+                continue
+            pos = sorted({s["position"] for s in speeches})
+            # an iron's counted speech is the non-ghost one
+            main = min(speeches, key=lambda s: (bool(s.get("ghost")), s["position"]))
+            out.setdefault(nm, {})[m.group(1)] = ["i" if len(pos) > 1 else str(pos[0]), main.get("score")]
+    return {"_v": POSITIONS_V, "s": out}
 
 
 VIEW = re.compile(r"^View\s+(.*?)'s\s*(?:\((.*?)\)\s*)?Record\s*$", re.DOTALL)

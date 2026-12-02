@@ -118,12 +118,14 @@ def store_positions(cur, row_id, positions):
 
 
 def backfill_positions(conn, log=print):
-    """Speaking positions for tournaments ingested before they were collected; returns how many gained some."""
+    """Positions and speech scores for tournaments ingested before they were collected, or fetched
+    before scores were (no "_v"); returns how many gained some."""
     with conn.cursor() as cur:
         cur.execute(
             "SELECT t.row_id, t.source_url FROM tournaments t JOIN raw_tabs r USING (row_id) "
             "LEFT JOIN raw_positions p USING (row_id) "
-            "WHERE p.row_id IS NULL AND coalesce(t.source_url, '') <> '' ORDER BY t.row_id")
+            "WHERE (p.row_id IS NULL OR p.payload->>'_v' IS NULL) "
+            "AND coalesce(t.source_url, '') <> '' ORDER BY t.row_id")
         todo = cur.fetchall()
     if not todo:
         return 0
@@ -142,7 +144,7 @@ def backfill_positions(conn, log=print):
             if positions is None:
                 continue
             store_positions(cur, row_id, positions)
-            n += bool(positions) and "_err" not in positions
+            n += bool(positions.get("s"))
     conn.commit()
     log("speaking positions backfilled: %d of %d tournaments" % (n, len(todo)))
     return n
